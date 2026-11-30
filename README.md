@@ -3,7 +3,7 @@
 Turns free-text customer feedback into a structured, grounded triage report for a CS officer:
 **intake → classification → tool-calling context agent → report → grounding checks → human review**.
 
-Python 3.9+, LangChain core for tools, and the **OpenAI Azure SDK** (`openai.AzureOpenAI`) for model calls.
+Python 3.9+, LangChain core for tools, and the **OpenAI Python SDK** (`openai.OpenAI`) for model calls.
 No other infrastructure: the data sources are mocked as JSON files in `data/`. Intake is through the **web UI**
 (backed by FastAPI).
 
@@ -12,18 +12,16 @@ No other infrastructure: the data sources are mocked as JSON files in `data/`. I
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env        # then fill in Azure OpenAI settings
+cp .env.example .env        # then set OPENAI_API_KEY
 ```
 
 | Env var | Required | Default |
 |---|---|---|
-| `AZURE_OPENAI_API_KEY` | yes | - |
-| `AZURE_OPENAI_ENDPOINT` | yes (e.g. `https://YOUR_RESOURCE.openai.azure.com/`) | - |
-| `AZURE_OPENAI_API_VERSION` | no | `2024-08-01-preview` |
-| `AZURE_OPENAI_DEPLOYMENT` | yes (Azure deployment name) | `gpt-4o-mini` |
-| `LANGCHAIN_TRACING_V2`, `LANGCHAIN_API_KEY` | no, enables LangSmith traces | off |
+| `OPENAI_API_KEY` | yes | - |
+| `OPENAI_MODEL` | no | `gpt-4o-mini` |
+| `OPENAI_BASE_URL` | no (OpenAI-compatible proxies) | OpenAI default |
 
-Without the Azure key/endpoint, every LLM stage falls back to deterministic degraded behaviour (same as `--simulate llm` / UI "All LLM stages").
+Without `OPENAI_API_KEY`, every LLM stage falls back to deterministic degraded behaviour (same as `--simulate llm` / UI "All LLM stages").
 
 ## Run the UI
 
@@ -57,6 +55,10 @@ Results show the structured report plus the agent step trace. Each run is also s
 | `POST` | `/api/run/sample` | Run a named sample (`{"name": "01_happy_duplicate_charge"}`) |
 | `POST` | `/api/run/upload` | Upload a `.json` file (`multipart/form-data`) |
 | `GET` | `/api/runs/{feedback_id}` | Fetch a saved report + trace |
+| `GET` | `/api/knowledge` | Builtin + custom guidelines/policies status |
+| `POST` | `/api/knowledge/guidelines` | Upload custom SOPs (`file` + `mode=merge\|replace`) |
+| `POST` | `/api/knowledge/policies` | Upload custom policies (`file` + `mode=merge\|replace`) |
+| `POST` | `/api/knowledge/reset` | Clear custom overlays (optional `?kind=guidelines\|policies`) |
 
 Interactive docs: `http://127.0.0.1:8000/docs`
 
@@ -103,7 +105,7 @@ FeedbackReport (review.status = pending_review) ──► CS officer: approve / 
 | Module | Responsibility |
 |---|---|
 | `feedback_agent/config.py`, `models.py` | Settings and shared schemas |
-| `feedback_agent/azure_llm.py` | `AzureOpenAI` client + structured-output / tool-calling adapter |
+| `feedback_agent/azure_llm.py` | OpenAI client + structured-output / tool-calling adapter |
 | `feedback_agent/agent/` | Pipeline, classifier, context agent, tools, reporter, prompts |
 | `feedback_agent/store/` | Mock CRM / policy / guideline data access |
 | `feedback_agent/app/` | FastAPI server, shared run service, render, human-review stub |

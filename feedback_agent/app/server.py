@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -13,8 +12,15 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..config import ROOT_DIR, RUNS_DIR
-from ..models import Channel, FeedbackSubmission
+from ..models import Channel, Classification, FeedbackSubmission
 from ..agent.pipeline import SIMULATIONS
+from ..store.knowledge import (
+    knowledge_status,
+    parse_upload_payload,
+    reset_custom,
+    save_guidelines,
+    save_policies,
+)
 from .service import load_report, load_trace, process_submission, submission_from_dict
 
 SAMPLES_DIR = ROOT_DIR / "samples" / "inputs"
@@ -37,12 +43,15 @@ class RunRequest(BaseModel):
     feedback_id: Optional[str] = None
     simulate: Optional[str] = None
     model: Optional[str] = None
+    # When set, skip the classifier and use this classification for gather + report.
+    classification: Optional[Classification] = None
 
 
 class SampleRunRequest(BaseModel):
     name: str
     simulate: Optional[str] = None
     model: Optional[str] = None
+    classification: Optional[Classification] = None
 
 
 class SampleInfo(BaseModel):
@@ -61,14 +70,14 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
-        from ..azure_llm import azure_credentials_configured
+        from ..azure_llm import llm_credentials_configured, resolve_model_name
 
+        configured = llm_credentials_configured()
         return {
             "ok": True,
-            "azure_configured": azure_credentials_configured(),
-            "model": os.getenv("AZURE_OPENAI_DEPLOYMENT", os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
-            "api_version": os.getenv("AZURE_OPENAI_API_VERSION", "2024-08-01-preview"),
-            "endpoint_set": bool(os.getenv("AZURE_OPENAI_ENDPOINT")),
+            "llm_configured": configured,
+            "provider": "openai" if configured else "none",
+            "model": resolve_model_name(),
             "simulations": list(SIMULATIONS),
         }
 
@@ -95,6 +104,31 @@ def create_app() -> FastAPI:
         path = _sample_path(name)
         return json.loads(path.read_text())
 
+    @app.get("/api/knowledge")
+    def get_knowledge() -> dict:
+        """Active guidelines/policies counts (builtins + any custom uploads)."""
+        return knowledge_status()
+
+    @app.post("/api/knowledge/guidelines")
+    async def upload_guidelines(
+        file: UploadFile = File(...),
+        mode: str = Form("merge"),
+    ) -> dict:
+        return _upload_knowledge(file, kind="guidelines", mode=mode)
+
+    @app.post("/api/knowledge/policies")
+    async def upload_policies(
+        file: UploadFile = File(...),
+        mode: str = Form("merge"),
+    ) -> dict:
+        return _upload_knowledge(file, kind="policies", mode=mode)
+
+    @app.post("/api/knowledge/reset")
+    def reset_knowledge(kind: Optional[str] = None) -> dict:
+        if kind is not None and kind not in ("guidelines", "policies"):
+            raise HTTPException(400, "kind must be 'guidelines', 'policies', or omitted for both.")
+        return reset_custom(kind)
+
     @app.post("/api/run")
     def run_feedback(body: RunRequest) -> dict:
         if body.simulate and body.simulate not in SIMULATIONS:
@@ -107,14 +141,24 @@ def create_app() -> FastAPI:
         }
         if body.feedback_id:
             data["feedback_id"] = body.feedback_id
-        return _run(submission_from_dict(data), simulate=body.simulate, model=body.model)
+        return _run(
+            submission_from_dict(data),
+            simulate=body.simulate,
+            model=body.model,
+            classification_override=body.classification,
+        )
 
     @app.post("/api/run/sample")
     def run_sample(body: SampleRunRequest) -> dict:
         if body.simulate and body.simulate not in SIMULATIONS:
             raise HTTPException(400, f"simulate must be one of {SIMULATIONS}")
         data = json.loads(_sample_path(body.name).read_text())
-        return _run(submission_from_dict(data), simulate=body.simulate, model=body.model)
+        return _run(
+            submission_from_dict(data),
+            simulate=body.simulate,
+            model=body.model,
+            classification_override=body.classification,
+        )
 
     @app.post("/api/run/upload")
     async def run_upload(
@@ -163,6 +207,25 @@ def create_app() -> FastAPI:
     return app
 
 
+async def _upload_knowledge(file: UploadFile, *, kind: str, mode: str) -> dict:
+    if mode not in ("merge", "replace"):
+        raise HTTPException(400, "mode must be 'merge' or 'replace'.")
+    if not file.filename or not file.filename.lower().endswith(".json"):
+        raise HTTPException(400, "Upload a .json file.")
+    raw = await file.read()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+        items = parse_upload_payload(data)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as e:
+        raise HTTPException(400, f"Invalid JSON: {e}") from e
+    try:
+        if kind == "guidelines":
+            return save_guidelines(items, mode=mode)  # type: ignore[arg-type]
+        return save_policies(items, mode=mode)  # type: ignore[arg-type]
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 def _sample_path(name: str) -> Path:
     safe = Path(name).name
     if safe.endswith(".json"):
@@ -173,8 +236,20 @@ def _sample_path(name: str) -> Path:
     return path
 
 
-def _run(submission: FeedbackSubmission, *, simulate: Optional[str], model: Optional[str]) -> dict:
-    result = process_submission(submission, simulate=simulate, model=model, verbose=False)
+def _run(
+    submission: FeedbackSubmission,
+    *,
+    simulate: Optional[str],
+    model: Optional[str],
+    classification_override: Optional[Classification] = None,
+) -> dict:
+    result = process_submission(
+        submission,
+        simulate=simulate,
+        model=model,
+        verbose=False,
+        classification_override=classification_override,
+    )
     report = result["report"]
     return {
         "report": report.model_dump(mode="json"),

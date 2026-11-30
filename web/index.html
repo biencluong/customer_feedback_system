@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -34,6 +34,7 @@
         <button type="button" class="tab active" data-tab="samples" role="tab" aria-selected="true">Samples</button>
         <button type="button" class="tab" data-tab="upload" role="tab" aria-selected="false">Upload JSON</button>
         <button type="button" class="tab" data-tab="manual" role="tab" aria-selected="false">Manual</button>
+        <button type="button" class="tab" data-tab="knowledge" role="tab" aria-selected="false">Knowledge</button>
       </div>
 
       <div class="tab-panel active" id="panel-samples">
@@ -80,6 +81,44 @@
         </div>
       </div>
 
+      <div class="tab-panel" id="panel-knowledge">
+        <p class="lede knowledge-lede">Upload custom SOPs or policies as JSON. <strong>Merge</strong> overlays matching IDs and adds new ones; <strong>Replace</strong> uses only your file. Use known categories (e.g. <code>billing_issue</code>) for guidelines.</p>
+        <p class="knowledge-status" id="knowledge-status">Loading knowledge…</p>
+        <div class="knowledge-grid">
+          <div class="knowledge-card">
+            <h3>Guidelines (SOPs)</h3>
+            <label class="dropzone compact" id="guidelines-dropzone">
+              <input type="file" id="guidelines-input" accept="application/json,.json" hidden />
+              <strong>Drop guidelines.json</strong>
+              <span>array of {guideline_id, category, title, steps[]}</span>
+              <span class="file-name" id="guidelines-file-name"></span>
+            </label>
+            <label class="field-label" for="guidelines-mode">Mode</label>
+            <select id="guidelines-mode">
+              <option value="merge">Merge with builtins</option>
+              <option value="replace">Replace builtins</option>
+            </select>
+            <button type="button" class="secondary-btn" id="guidelines-upload-btn">Upload guidelines</button>
+          </div>
+          <div class="knowledge-card">
+            <h3>Policies</h3>
+            <label class="dropzone compact" id="policies-dropzone">
+              <input type="file" id="policies-input" accept="application/json,.json" hidden />
+              <strong>Drop policies.json</strong>
+              <span>array of {policy_id, title, tags[], text}</span>
+              <span class="file-name" id="policies-file-name"></span>
+            </label>
+            <label class="field-label" for="policies-mode">Mode</label>
+            <select id="policies-mode">
+              <option value="merge">Merge with builtins</option>
+              <option value="replace">Replace builtins</option>
+            </select>
+            <button type="button" class="secondary-btn" id="policies-upload-btn">Upload policies</button>
+          </div>
+        </div>
+        <button type="button" class="secondary-btn danger-outline" id="knowledge-reset-btn">Reset to builtins</button>
+      </div>
+
       <div class="controls">
         <div>
           <label class="field-label" for="simulate">Simulate failure (optional)</label>
@@ -115,19 +154,19 @@
           <div class="badges" id="badges"></div>
         </div>
 
-        <div class="result-tabs">
+        <div class="result-tabs" role="tablist">
           <button type="button" class="result-tab active" data-result="report">Report</button>
           <button type="button" class="result-tab" data-result="trace">Agent trace</button>
           <button type="button" class="result-tab" data-result="json">JSON</button>
         </div>
 
-        <article class="report-view active" id="view-report"></article>
-        <div class="trace-view" id="view-trace" hidden></div>
-        <pre class="json-view" id="view-json" hidden></pre>
+        <article class="result-view report-view active" id="view-report" data-result-view="report"></article>
+        <div class="result-view trace-view" id="view-trace" data-result-view="trace"></div>
+        <pre class="result-view json-view" id="view-json" data-result-view="json"></pre>
       </div>
     </section>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

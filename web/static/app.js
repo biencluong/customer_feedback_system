@@ -10,18 +10,20 @@
     bindTabs();
     bindResultTabs();
     bindUpload();
+    bindKnowledge();
+    bindClassificationRerun();
     $("run-btn").addEventListener("click", onRun);
     $("sample-select").addEventListener("change", renderSamplePreview);
-    await Promise.all([loadHealth(), loadSamples()]);
+    await Promise.all([loadHealth(), loadSamples(), loadKnowledge()]);
   }
 
   async function loadHealth() {
     try {
       const h = await fetchJson("/api/health");
-      $("health-dot").className = "dot " + (h.azure_configured ? "ok" : "warn");
-      $("health-text").textContent = h.azure_configured
-        ? `Azure OpenAI ready · ${h.model}`
-        : `Azure creds missing · fallbacks only · ${h.model}`;
+      $("health-dot").className = "dot " + (h.llm_configured ? "ok" : "warn");
+      $("health-text").textContent = h.llm_configured
+        ? `OpenAI ready · ${h.model}`
+        : `OPENAI_API_KEY missing · fallbacks only · ${h.model}`;
     } catch (e) {
       $("health-dot").className = "dot warn";
       $("health-text").textContent = "API unreachable";
@@ -66,16 +68,22 @@
     });
   }
 
+  function showResultView(which) {
+    document.querySelectorAll(".result-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.result === which);
+    });
+    document.querySelectorAll(".result-view").forEach((el) => {
+      el.classList.toggle("active", el.dataset.resultView === which);
+    });
+  }
+
   function bindResultTabs() {
-    document.querySelectorAll(".result-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".result-tab").forEach((b) => b.classList.toggle("active", b === btn));
-        const which = btn.dataset.result;
-        $("view-report").hidden = which !== "report";
-        $("view-report").classList.toggle("active", which === "report");
-        $("view-trace").hidden = which !== "trace";
-        $("view-json").hidden = which !== "json";
-      });
+    const tabs = document.querySelector(".result-tabs");
+    if (!tabs) return;
+    tabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".result-tab");
+      if (!btn) return;
+      showResultView(btn.dataset.result);
     });
   }
 
@@ -98,6 +106,93 @@
     });
   }
 
+  function bindFileDrop(zoneId, inputId, nameId) {
+    const zone = $(zoneId);
+    const input = $(inputId);
+    const nameEl = $(nameId);
+    const assignFile = (file) => {
+      if (!file) return;
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      nameEl.textContent = file.name;
+    };
+    zone.addEventListener("click", () => input.click());
+    zone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      zone.classList.add("dragover");
+    });
+    zone.addEventListener("dragleave", () => zone.classList.remove("dragover"));
+    zone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      zone.classList.remove("dragover");
+      assignFile(e.dataTransfer.files[0]);
+    });
+    input.addEventListener("change", () => {
+      nameEl.textContent = input.files[0] ? input.files[0].name : "";
+    });
+  }
+
+  function bindKnowledge() {
+    bindFileDrop("guidelines-dropzone", "guidelines-input", "guidelines-file-name");
+    bindFileDrop("policies-dropzone", "policies-input", "policies-file-name");
+    $("guidelines-upload-btn").addEventListener("click", () => uploadKnowledge("guidelines"));
+    $("policies-upload-btn").addEventListener("click", () => uploadKnowledge("policies"));
+    $("knowledge-reset-btn").addEventListener("click", async () => {
+      clearError();
+      try {
+        const status = await fetchJson("/api/knowledge/reset", { method: "POST" });
+        renderKnowledgeStatus(status);
+        $("guidelines-file-name").textContent = "";
+        $("policies-file-name").textContent = "";
+        $("guidelines-input").value = "";
+        $("policies-input").value = "";
+      } catch (e) {
+        showError(e.message || String(e));
+      }
+    });
+  }
+
+  async function loadKnowledge() {
+    try {
+      renderKnowledgeStatus(await fetchJson("/api/knowledge"));
+    } catch (e) {
+      $("knowledge-status").textContent = "Could not load knowledge status.";
+    }
+  }
+
+  function renderKnowledgeStatus(status) {
+    const g = status.guidelines;
+    const p = status.policies;
+    const gNote = g.custom
+      ? `custom ${g.custom_mode} (${g.custom_count} uploaded) → ${g.active_count} active`
+      : `builtins only (${g.active_count})`;
+    const pNote = p.custom
+      ? `custom ${p.custom_mode} (${p.custom_count} uploaded) → ${p.active_count} active`
+      : `builtins only (${p.active_count})`;
+    $("knowledge-status").innerHTML =
+      `<strong>Guidelines:</strong> ${escapeHtml(gNote)} · <strong>Policies:</strong> ${escapeHtml(pNote)}`;
+  }
+
+  async function uploadKnowledge(kind) {
+    clearError();
+    const input = $(`${kind}-input`);
+    const mode = $(`${kind}-mode`).value;
+    if (!input.files[0]) {
+      showError(`Choose a ${kind} JSON file first.`);
+      return;
+    }
+    const fd = new FormData();
+    fd.append("file", input.files[0]);
+    fd.append("mode", mode);
+    try {
+      const status = await fetchJson(`/api/knowledge/${kind}`, { method: "POST", body: fd });
+      renderKnowledgeStatus(status);
+    } catch (e) {
+      showError(e.message || String(e));
+    }
+  }
+
   async function readUpload(file) {
     $("file-name").textContent = file.name;
     const text = await file.text();
@@ -115,6 +210,10 @@
 
   async function onRun() {
     clearError();
+    if (activeTab === "knowledge") {
+      showError("Switch to Samples, Upload JSON, or Manual to run triage.");
+      return;
+    }
     setLoading(true);
     try {
       let result;
@@ -166,6 +265,97 @@
     }
   }
 
+  const CATEGORIES = [
+    "bug_report",
+    "billing_issue",
+    "feature_request",
+    "account_access",
+    "churn_risk",
+    "abuse",
+    "praise",
+    "other",
+  ];
+  const URGENCIES = ["low", "medium", "high", "critical"];
+  const SENTIMENTS = ["positive", "neutral", "negative"];
+
+  function optionList(values, selected, includeBlank) {
+    const opts = [];
+    if (includeBlank) {
+      opts.push(`<option value=""${!selected ? " selected" : ""}>— none —</option>`);
+    }
+    for (const v of values) {
+      opts.push(`<option value="${v}"${v === selected ? " selected" : ""}>${v}</option>`);
+    }
+    return opts.join("");
+  }
+
+  function bindClassificationRerun() {
+    $("view-report").addEventListener("click", (e) => {
+      const btn = e.target.closest("#rerun-classification-btn");
+      if (!btn || btn.disabled) return;
+      onRerunWithClassification();
+    });
+  }
+
+  function readClassificationForm() {
+    const category = $("edit-category").value;
+    const secondary = $("edit-secondary").value || null;
+    const urgency = $("edit-urgency").value;
+    const sentiment = $("edit-sentiment").value;
+    let rationale = $("edit-rationale").value.trim();
+    if (!category) throw new Error("Category is required.");
+    if (!rationale) {
+      rationale = `Operator override: classified as ${category}.`;
+    } else if (!/operator override/i.test(rationale)) {
+      rationale = `Operator override. ${rationale}`;
+    }
+    return {
+      category,
+      secondary_category: secondary,
+      urgency,
+      sentiment,
+      confidence: 1.0,
+      rationale,
+    };
+  }
+
+  async function onRerunWithClassification() {
+    if (!lastResult || !lastResult.report) {
+      showError("Run triage once before adjusting classification.");
+      return;
+    }
+    clearError();
+    const btn = $("rerun-classification-btn");
+    const runBtn = $("run-btn");
+    try {
+      const classification = readClassificationForm();
+      const fb = lastResult.report.feedback;
+      if (btn) btn.disabled = true;
+      setLoading(true);
+      const result = await fetchJson("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: fb.text,
+          customer_id: fb.customer_id || null,
+          customer_email: fb.customer_email || null,
+          channel: fb.channel || "web_form",
+          feedback_id: fb.feedback_id,
+          simulate: $("simulate").value || null,
+          classification,
+        }),
+      });
+      lastResult = result;
+      renderResult(result);
+    } catch (e) {
+      showError(e.message || String(e));
+      if (btn) btn.disabled = false;
+    } finally {
+      setLoading(false);
+      runBtn.disabled = false;
+    }
+  }
+
   function renderResult(result) {
     const r = result.report;
     $("empty-state").hidden = true;
@@ -196,7 +386,7 @@
       .join("") || "<p class='lede'>No trace events.</p>";
     $("view-json").textContent = JSON.stringify(result, null, 2);
 
-    document.querySelector('.result-tab[data-result="report"]').click();
+    showResultView("report");
   }
 
   function buildReportHtml(r) {
@@ -224,13 +414,33 @@
       </div>
       <div class="block">
         <h3>Classification</h3>
-        <dl class="meta-grid">
-          <div><dt>Category</dt><dd>${escapeHtml(c.category)}${c.secondary_category ? ` / ${escapeHtml(c.secondary_category)}` : ""}</dd></div>
-          <div><dt>Urgency</dt><dd>${escapeHtml(c.urgency)}</dd></div>
-          <div><dt>Sentiment</dt><dd>${escapeHtml(c.sentiment)}</dd></div>
-          <div><dt>Classifier confidence</dt><dd>${Number(c.confidence).toFixed(2)}</dd></div>
-        </dl>
-        <p style="margin-top:0.75rem">${escapeHtml(c.rationale)}</p>
+        <p class="edit-hint">Adjust fields below and rerun to regenerate context + report with your classification (classifier is skipped).</p>
+        <div class="class-edit">
+          <label>
+            <span>Category</span>
+            <select id="edit-category">${optionList(CATEGORIES, c.category, false)}</select>
+          </label>
+          <label>
+            <span>Secondary</span>
+            <select id="edit-secondary">${optionList(CATEGORIES, c.secondary_category || "", true)}</select>
+          </label>
+          <label>
+            <span>Urgency</span>
+            <select id="edit-urgency">${optionList(URGENCIES, c.urgency, false)}</select>
+          </label>
+          <label>
+            <span>Sentiment</span>
+            <select id="edit-sentiment">${optionList(SENTIMENTS, c.sentiment, false)}</select>
+          </label>
+        </div>
+        <label class="field-label" for="edit-rationale">Rationale</label>
+        <textarea id="edit-rationale" rows="2">${escapeHtml(c.rationale)}</textarea>
+        <div class="confidence-callout" data-tone="${confidenceTone(c.confidence)}">
+          <span class="confidence-callout-label">Previous classifier confidence</span>
+          <strong class="confidence-callout-value">${Number(c.confidence).toFixed(2)}</strong>
+          <span class="confidence-callout-note">Override reruns use confidence 1.0</span>
+        </div>
+        <button type="button" class="rerun-btn" id="rerun-classification-btn">Rerun triage with this classification</button>
       </div>
       <div class="block">
         <h3>Summary</h3>
@@ -253,6 +463,13 @@
         ${flags}
       </div>
     `;
+  }
+
+  function confidenceTone(score) {
+    const n = Number(score);
+    if (n >= 0.8) return "high";
+    if (n >= 0.6) return "medium";
+    return "low";
   }
 
   function badge(text, tone) {

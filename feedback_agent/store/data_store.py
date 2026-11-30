@@ -1,4 +1,7 @@
-"""Read-only access to the mock data sources (stand-ins for a CRM, a policy wiki, and an SOP library)."""
+"""Read-only access to the mock data sources (stand-ins for a CRM, a policy wiki, and an SOP library).
+
+Built-in JSON under `data/` can be extended or replaced by uploads in `data/custom/`.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from ..config import DATA_DIR
+from .knowledge import load_guidelines, load_policies
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -19,8 +23,10 @@ def _tokens(text: str) -> set:
 class DataStore:
     def __init__(self, data_dir: Path = DATA_DIR):
         self.customers: List[dict] = json.loads((data_dir / "customers.json").read_text())
-        self.policies: List[dict] = json.loads((data_dir / "policies.json").read_text())
-        self.guidelines: List[dict] = json.loads((data_dir / "guidelines.json").read_text())
+        builtin_policies: List[dict] = json.loads((data_dir / "policies.json").read_text())
+        builtin_guidelines: List[dict] = json.loads((data_dir / "guidelines.json").read_text())
+        self.policies, _ = load_policies(builtin_policies)
+        self.guidelines, _ = load_guidelines(builtin_guidelines)
 
     def find_customer(self, customer_id: Optional[str] = None, email: Optional[str] = None) -> Optional[dict]:
         for c in self.customers:
